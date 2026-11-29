@@ -107,29 +107,58 @@ const CREDITS_MSG = 'Scanning credits are used. Contact your admin to top up.';
 let assessMonthId = '';
 let scan = null;   // {pages:[], sel, busy}
 
-function sheetLayout(cls, monthId){
+// t = the teacher's part (1–3) when the class has a sheet per teacher; 0 = the whole class
+function sheetLayout(cls, monthId, t){
   ensureClassShape(cls);
   const rec = recFor(cls.id, monthId), wc = rec ? rec.weekCount : 4;
-  return {
+  let defs = buildColumnDefs(cls, wc, rec);
+  if(t){ const at = attTeacher(cls); defs = defs.filter(d=> d.type==='cat' || d.type==='week' ? subjTeacher(cls, cls.subjects.find(x=>x.id===d.id)||{})===t : at===t); }
+  const tName = t ? (staffSlots(cls).find(x=>x.t===t)||{}).name || '' : heName(teacherOf(cls));
+  return Object.assign({
     rows: sortedStudents(cls.id).map(s=>({sid:s.id, nameHe: heName(s)})),
-    cols: buildColumnDefs(cls, wc, rec).map(d=>Object.assign({type:d.type, id:d.id, week:d.week, he:d.he}, d.outOf ? {outOf:d.outOf} : {}, d.points ? {points:true} : {})),
+    cols: defs.map(d=>Object.assign({type:d.type, id:d.id, week:d.week, he:d.he}, d.outOf ? {outOf:d.outOf} : {}, d.points ? {points:true} : {})),
     weekCount: wc,
-    classHe: heName(cls), teacherHe: heName(teacherOf(cls)), staffN: staffNames(cls).length
-  };
+    classHe: heName(cls), teacherHe: tName, staffN: t ? 1 : staffNames(cls).length
+  }, t ? {part:t} : {});
 }
+// the sheets a class has each month: one, or one per teacher who has something to track
+function sheetParts(cls){
+  if(!isSplit(cls)) return [0];
+  const used = new Set(cls.subjects.map(s=>subjTeacher(cls, s))); used.add(attTeacher(cls));
+  return staffSlots(cls).map(x=>x.t).filter(t=>used.has(t));
+}
+const partKey = (cls, monthId, t) => gradeKey(cls.id, monthId) + (t ? '::t'+t : '');
+const partOfKey = k => { const m = String(k).match(/::t(\d)$/); return m ? Number(m[1]) : 0; };
+const classSheetKeys = (cls, monthId) => sheetParts(cls).map(t=>partKey(cls, monthId, t));
+// every sheet saved for a class-month, including old ones from before a split was turned on or off
+const allClassSheetKeys = (cls, monthId) => Object.keys(st.sheets).filter(k=> k===gradeKey(cls.id, monthId) || k.startsWith(gradeKey(cls.id, monthId)+'::t'));
+function refreshClassSheets(cls, monthId){ classSheetKeys(cls, monthId).forEach(k=>{ const sh = st.sheets[k]; if(sh && !sh.scannedAt){ sh.layout = sheetLayout(cls, monthId, partOfKey(k)); sh.sig = layoutSig(sh.layout); } }); }
 const layoutSig = l => hashStr(JSON.stringify(l));
 function newCode(){ const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c; do{ c = 'GH-'; for(let i=0;i<5;i++) c += A[Math.floor(Math.random()*A.length)]; }while(Object.values(st.sheets).some(s=>s.code===c)); return c; }
-function sheetState(cls, monthId){
-  const sh = st.sheets[gradeKey(cls.id, monthId)];
+function partState(cls, monthId, t){
+  const sh = st.sheets[partKey(cls, monthId, t)];
   if(!sh) return 'none';
-  if(sh.sig !== layoutSig(sheetLayout(cls, monthId))) return 'stale';
+  if(sh.sig !== layoutSig(sheetLayout(cls, monthId, t))) return 'stale';
   return sh.scannedAt ? 'scanned' : 'generated';
+}
+function sheetState(cls, monthId){
+  const states = sheetParts(cls).map(t=>partState(cls, monthId, t));
+  if(states.every(s=>s==='none')) return allClassSheetKeys(cls, monthId).length ? 'stale' : 'none';
+  if(states.some(s=>s==='stale' || s==='none')) return 'stale';
+  return states.every(s=>s==='scanned') ? 'scanned' : 'generated';
+}
+// "Scanned 1 of 2" for a class with a sheet per teacher
+function sheetTag(cls, monthId){
+  const s = sheetState(cls, monthId), parts = sheetParts(cls);
+  if(parts.length>1 && s==='generated'){ const n = parts.filter(t=>partState(cls, monthId, t)==='scanned').length; if(n) return `<span class="tag wait">Scanned ${n} of ${parts.length}</span>`; }
+  return STATE_TAG[s];
 }
 const STATE_TAG = {none:'<span class="tag">Not generated</span>', generated:'<span class="tag wait">Generated</span>', stale:'<span class="tag warn">Changed since generated</span>', scanned:'<span class="tag ok">Scanned</span>'};
 const sheetClasses = () => st.classes.filter(c=>studentsOf(c.id).length);
 function generateSheet(cls, monthId){
-  const layout = sheetLayout(cls, monthId);
-  st.sheets[gradeKey(cls.id, monthId)] = {code:newCode(), at:Date.now(), layout, sig:layoutSig(layout), scannedAt:null};
+  const keep = classSheetKeys(cls, monthId);
+  allClassSheetKeys(cls, monthId).forEach(k=>{ if(!keep.includes(k)) delete st.sheets[k]; });
+  sheetParts(cls).forEach(t=>{ const layout = sheetLayout(cls, monthId, t); st.sheets[partKey(cls, monthId, t)] = {code:newCode(), at:Date.now(), layout, sig:layoutSig(layout), scannedAt:null}; });
 }
 function findSheetByCode(raw){
   const m = String(raw||'').toUpperCase().replace(/\s+/g,'').match(/GH-?([A-Z0-9]{5})(?:-?P(\d+))?/);
@@ -186,7 +215,8 @@ function sheetHtml(sh, monthLabel, fill, parsh, curRec){
   const n = Math.max(1, L.rows.length);
   const rowH = Math.min(0.44, 5.3/n), fs = rowH < 0.2 ? 11 : rowH < 0.26 ? 12.5 : 14;
   const rec = fill && fill.rec, par = parsh || (rec ? rec.parshiot : []);
-  let g = `<tr class="g"><th rowspan="2" style="width:.32in;">#</th><th rowspan="2" style="width:1.85in;">שם התלמיד</th><th colspan="3" class="gs">נוכחות</th>`;
+  const attN = L.cols.filter(c=>!['cat','week'].includes(c.type)).length;   // a teacher's sheet may have no attendance
+  let g = `<tr class="g"><th rowspan="2" style="width:.32in;">#</th><th rowspan="2" style="width:1.85in;">שם התלמיד</th>${attN ? `<th colspan="${attN}" class="gs">נוכחות</th>` : ''}`;
   if(catCols.length) g += `<th colspan="${catCols.length}" class="gs">ציונים חודשיים (1–10)</th>`;
   for(let w=0; w<L.weekCount; w++) if(weekCols.length) g += `<th colspan="${weekCols.length}" class="wk gs">שבוע ${w+1}<span class="p">${par[w] ? `<b class="pf">${esc(par[w])}</b>` : 'פרשה: <span></span>'}</span></th>`;
   const nowRec = curRec || rec;
@@ -204,12 +234,12 @@ function sheetHtml(sh, monthLabel, fill, parsh, curRec){
     <div class="sh-head"><img class="sh-logo" src="${logo}" alt=""><div class="sh-titles"><div class="sh-title">גליון הערכה · ${esc(monthLabel)}</div>
       <div class="sh-sub">כתה <b>${esc(L.classHe)}</b>${L.teacherHe?` · ${L.staffN>1?'המלמדים':'המלמד'} <b>${esc(L.teacherHe)}</b>`:''}</div></div>${right}</div>
     <table class="sh${L.cols.length>16?' dense':''}"><thead>${g}</tr>${s}</tr></thead><tbody>${body}</tbody>${fill ? '' : `<tfoot><tr><td></td><td class="nt-lbl"></td>${L.cols.map((c,ci)=>`<td class="${gs[ci]?'gs':''}">${c.type==='week' ? `<span class="ntb">${noTestAt(nowRec, c.id, c.week) ? '●' : '○'} אין מבחן</span>` : ''}</td>`).join('')}</tr></tfoot>`}</table>
-    <div class="sh-foot"><span>${L.cols.some(c=>c.outOf) ? 'ציונים שבועיים: לפי הרשום בעמודה' : 'ציונים שבועיים 1–110'} · ציונים חודשיים 1–10${L.cols.some(c=>c.type==='week') ? ' · אין מבחן: מלא את העיגול שמתחת לעמודה' : ''} · נוכחות: מספר הפעמים (ריק = 0)</span><span>ישיבה יגדיל תורה</span></div></div>`;
+    <div class="sh-foot"><span>${L.cols.some(c=>c.outOf) ? 'ציונים שבועיים: לפי הרשום בעמודה' : 'ציונים שבועיים 1–110'} · ציונים חודשיים 1–10${L.cols.some(c=>c.type==='week') ? ' · אין מבחן: מלא את העיגול שמתחת לעמודה' : ''}${attN ? ' · נוכחות: מספר הפעמים (ריק = 0)' : ''}</span><span>ישיבה יגדיל תורה</span></div></div>`;
 }
 // filled copy built from today's scores (no QR – not for scanning)
 function reviewSheetHtml(cls, monthId){ const m = monthById(monthId); return sheetHtml({code:'', layout: sheetLayout(cls, monthId)}, m ? m.label : '', {rec: recFor(cls.id, monthId)}, parshiotFor(cls.id, monthId)); }
 function sheetsHtml(keys){ return keys.map(k=>{ const sh = st.sheets[k], m = monthById(k.split('::')[1]); return sh && m ? sheetHtml(sh, m.label, null, parshiotFor(k.split('::')[0], m.id), recFor(k.split('::')[0], m.id)) : ''; }).join(''); }
-function sheetDocs(keys){ return keys.filter(k=>st.sheets[k]).map(k=>{ const c = classById(k.split('::')[0]), m = monthById(k.split('::')[1]); return {name: 'גליון הערכה '+heName(c)+' '+(m?m.label:''), label: heName(c), html: sheetsHtml([k])}; }); }
+function sheetDocs(keys){ return keys.filter(k=>st.sheets[k]).map(k=>{ const c = classById(k.split('::')[0]), m = monthById(k.split('::')[1]); const tn = st.sheets[k].layout.part ? ' '+st.sheets[k].layout.teacherHe : ''; return {name: 'גליון הערכה '+heName(c)+tn+' '+(m?m.label:''), label: heName(c)+tn, html: sheetsHtml([k])}; }); }
 function printSheets(keys){ const h = sheetsHtml(keys); if(h) printHtml('Assessments', SHEET_PRINT_HEAD, h); }
 function downloadSheets(keys, name){ const docs = sheetDocs(keys); if(docs.length) askPdf(docs, {name, title:'Making assessment PDF', unit:'classes', css:SHEET_CSS, landscape:true, selector:'.sheet'}); }
 function previewSheets(keys, title){
@@ -235,10 +265,19 @@ function sheetActs(attr, state, label){
 // sheets that no longer match the settings (subjects, out of, weeks) and were not scanned yet
 function changedSheets(){
   const out = [];
-  sortedMonths().forEach(m=> sheetClasses().forEach(c=>{ const sh = st.sheets[gradeKey(c.id, m.id)]; if(sh && !sh.scannedAt && sheetState(c, m.id)==='stale') out.push({c, m, sh}); }));
+  sortedMonths().forEach(m=> sheetClasses().forEach(c=>{
+    const keys = allClassSheetKeys(c, m.id); if(!keys.length) return;
+    const want = classSheetKeys(c, m.id), partsChanged = want.some(k=>!st.sheets[k]) || keys.some(k=>!want.includes(k));
+    if(partsChanged){ if(!keys.some(k=>st.sheets[k].scannedAt)) out.push({c, m, all:true}); return; }
+    want.forEach(k=>{ const sh = st.sheets[k]; if(!sh.scannedAt && partState(c, m.id, partOfKey(k))==='stale') out.push({c, m, sh, t:partOfKey(k)}); });
+  }));
   return out;
 }
-function updateChangedSheets(){ const list = changedSheets(); list.forEach(({c, m, sh})=>{ sh.layout = sheetLayout(c, m.id); sh.sig = layoutSig(sh.layout); sh.at = Date.now(); }); return list.length; }
+function updateChangedSheets(){
+  const list = changedSheets();
+  list.forEach(x=>{ if(x.all) generateSheet(x.c, x.m.id); else { x.sh.layout = sheetLayout(x.c, x.m.id, x.t); x.sh.sig = layoutSig(x.sh.layout); x.sh.at = Date.now(); } });
+  return list.length;
+}
 function staleBanner(){
   if(!canEdit()) return '';
   const list = changedSheets(); if(!list.length) return '';
@@ -248,7 +287,7 @@ function staleBanner(){
 function renderAssessments(){
   const P = $('panel-assessments'), months = sortedMonths(), classes = sheetClasses();
   if(!months.some(m=>m.id===assessMonthId)){
-    const gen = months.filter(m=> classes.some(c=>st.sheets[gradeKey(c.id,m.id)]));
+    const gen = months.filter(m=> classes.some(c=>allClassSheetKeys(c, m.id).length));
     assessMonthId = (gen[gen.length-1] || months.find(m=>!classes.every(c=>monthHasScores(c.id,m.id))) || months[0] || {}).id || '';
   }
   const cards = months.map(m=>{
@@ -273,9 +312,9 @@ function renderAssessments(){
   }
   const detail = month ? `<div class="card"><div class="card-head"><h2 class="he">${esc(month.label)}</h2></div>${parRow}
     ${classes.length ? `<table class="t rtl-t" dir="rtl"><thead><tr><th>כתה</th><th>מלמד</th><th>תלמידים</th><th>גליון</th><th></th></tr></thead><tbody>${classes.map(c=>{
-      const s = sheetState(c, month.id), sh = st.sheets[gradeKey(c.id, month.id)];
-      return `<tr data-cid="${esc(c.id)}"><td>${he(heName(c))}</td><td>${he(heName(teacherOf(c)))}</td><td>${studentsOf(c.id).length}</td>
-        <td>${STATE_TAG[s]} ${sh?`<span class="muted small" style="font-family:monospace;">${esc(sh.code)}</span>`:''}</td><td class="act">${sheetActs('data-cact', s)}</td></tr>`;
+      const s = sheetState(c, month.id), codes = classSheetKeys(c, month.id).map(k=>st.sheets[k]).filter(Boolean).map(x=>x.code);
+      return `<tr data-cid="${esc(c.id)}"><td>${he(heName(c))}${isSplit(c)?` <span class="muted small" data-tip="A sheet per teacher">· ${sheetParts(c).length} sheets</span>`:''}</td><td>${he(heName(teacherOf(c)))}</td><td>${studentsOf(c.id).length}</td>
+        <td>${sheetTag(c, month.id)} ${codes.length?`<span class="muted small" style="font-family:monospace;">${esc(codes.join(' · '))}</span>`:''}</td><td class="act">${sheetActs('data-cact', s)}</td></tr>`;
     }).join('')}</tbody></table>` : '<div class="empty">Add classes and students first</div>'}</div>` : '';
   P.innerHTML = pageHead('Assessments', `<button class="btn" id="scanBtn">${ICON.scan}Scan sheets</button>`) +
     `<div id="scanArea"></div>${staleBanner()}<div class="month-cards">${cards}</div>${detail}`;
@@ -293,11 +332,7 @@ function renderAssessments(){
   const freeTyped = () => [month, nearMonth(month, 1)].filter(Boolean).forEach(m=> sheetClasses().forEach(c=>{
     const r = recFor(c.id, m.id); if(!r) return; const cal = weekParshiot(c.id, m); r.parshiot = r.parshiot.map((p,k)=> p===cal[k] ? '' : p); }));
   // sheets not scanned yet follow the new week count (same code); scanned ones show "Changed since generated"
-  const setWeeks = n => sheetClasses().forEach(c=>{
-    getGradeRecord(c.id, month.id).weekCount = n;
-    const sh = st.sheets[gradeKey(c.id, month.id)];
-    if(sh && !sh.scannedAt){ sh.layout = sheetLayout(c, month.id); sh.sig = layoutSig(sh.layout); }
-  });
+  const setWeeks = n => sheetClasses().forEach(c=>{ getGradeRecord(c.id, month.id).weekCount = n; refreshClassSheets(c, month.id); });
   P.querySelectorAll('[data-shab]').forEach(b=> b.addEventListener('click', ()=>{
     if(!canEdit()) return;
     const c0 = sheetClasses()[0], plan = weekPlan(c0.id, month), i = +b.dataset.shab, name = plan.cal.all[i];
@@ -322,9 +357,9 @@ function renderAssessments(){
   P.querySelectorAll('[data-mact]').forEach(b=> b.addEventListener('click', async e=>{
     e.stopPropagation();
     const m = monthById(b.closest('.mcard').dataset.m); assessMonthId = m.id;
-    const keys = sheetClasses().map(c=>gradeKey(c.id, m.id)), have = keys.filter(k=>st.sheets[k]);
+    const keys = sheetClasses().flatMap(c=>allClassSheetKeys(c, m.id)), have = sheetClasses().flatMap(c=>classSheetKeys(c, m.id)).filter(k=>st.sheets[k]);
     const a = b.dataset.mact;
-    if(a==='gen'){ sheetClasses().forEach(c=>{ if(!st.sheets[gradeKey(c.id, m.id)]) generateSheet(c, m.id); }); saveAll('Generate assessments', m.label); flushNow(); renderAssessments(); toast('Sheets generated for '+m.label); }
+    if(a==='gen'){ sheetClasses().forEach(c=>{ if(!allClassSheetKeys(c, m.id).length) generateSheet(c, m.id); }); saveAll('Generate assessments', m.label); flushNow(); renderAssessments(); toast('Sheets generated for '+m.label); }
     else if(a==='preview') previewSheets(have, 'Assessments '+m.label);
     else if(a==='print') printSheets(have);
     else if(a==='pdf') downloadSheets(have, 'Assessments '+m.label);
@@ -337,13 +372,13 @@ function renderAssessments(){
     }
   }));
   P.querySelectorAll('[data-cact]').forEach(b=> b.addEventListener('click', async ()=>{
-    const cls = classById(b.closest('tr').dataset.cid), key = gradeKey(cls.id, month.id), lbl = enName(cls)+' · '+month.label, a = b.dataset.cact;
+    const cls = classById(b.closest('tr').dataset.cid), keys = classSheetKeys(cls, month.id).filter(k=>st.sheets[k]), lbl = enName(cls)+' · '+month.label, a = b.dataset.cact;
     if(a==='gen'){ generateSheet(cls, month.id); saveAll('Generate assessment', lbl); flushNow(); renderAssessments(); }
-    else if(a==='preview') previewSheets([key], 'Assessment '+enName(cls)+' '+month.label);
-    else if(a==='print') printSheets([key]);
-    else if(a==='pdf') downloadSheets([key], 'Assessment '+enName(cls)+' '+month.label);
+    else if(a==='preview') previewSheets(keys, 'Assessment '+enName(cls)+' '+month.label);
+    else if(a==='print') printSheets(keys);
+    else if(a==='pdf') downloadSheets(keys, 'Assessment '+enName(cls)+' '+month.label);
     else if(a==='regen'){ if(!await askConfirm('Regenerate '+lbl+'?', 'The sheet gets a new code.', 'Regenerate', '')) return; generateSheet(cls, month.id); saveAll('Regenerate assessment', lbl); doneWithUndo('Sheet regenerated'); renderAssessments(); }
-    else if(a==='ungen'){ if(!await askConfirm('Ungenerate '+lbl+'?', 'Scores are not touched.', 'Ungenerate')) return; delete st.sheets[key]; saveAll('Ungenerate assessment', lbl); doneWithUndo('Sheet removed'); renderAssessments(); }
+    else if(a==='ungen'){ if(!await askConfirm('Ungenerate '+lbl+'?', 'Scores are not touched.', 'Ungenerate')) return; allClassSheetKeys(cls, month.id).forEach(k=> delete st.sheets[k]); saveAll('Ungenerate assessment', lbl); doneWithUndo('Sheet removed'); renderAssessments(); }
   }));
   renderScanArea();
 }
@@ -403,16 +438,17 @@ async function detectQr(canvas){
 }
 async function aiReadCode(canvas){
   const txt = await aiCall([{type:'image', source:{type:'base64', media_type:'image/jpeg', data:canvasJpeg(canvas,1400,.85)}},
-    {type:'text', text:'This is a scanned assessment sheet. In the top corner there is a small printed code in a box like "GH-ABCDE-P1". The title says "גליון הערכה · <month and year>" and below it "כתה <class>". Reply with JSON only: {"code":"<the code exactly, or empty string if not visible>","month":"<the Hebrew month and year from the title>","class":"<the class name after כתה>"}'}], 300);
+    {type:'text', text:'This is a scanned assessment sheet. In the top corner there is a small printed code in a box like "GH-ABCDE-P1". The title says "גליון הערכה · <month and year>" and below it "כתה <class> · המלמד <teacher>". Reply with JSON only: {"code":"<the code exactly, or empty string if not visible>","month":"<the Hebrew month and year from the title>","class":"<the class name after כתה>","teacher":"<the teacher name after המלמד, or empty>"}'}], 300);
   const o = aiJson(txt);
-  return {code: String(o.code||'').trim(), month: String(o.month||'').trim(), cls: String(o['class']||'').trim()};
+  return {code: String(o.code||'').trim(), month: String(o.month||'').trim(), cls: String(o['class']||'').trim(), teacher: String(o.teacher||'').trim()};
 }
 // backup when the code can't be read: the class and month printed in the header (one sheet per class per month)
-function findSheetByHeader(clsName, monthLabel){
+function findSheetByHeader(clsName, monthLabel, teacher){
   const norm = x => String(x||'').replace(/["'״׳\s־-]/g,'').replace(/^כתה/,'').replace(/^מר/,'').replace('חשוון','חשון');
   if(!clsName || !monthLabel) return null;
   const hits = Object.keys(st.sheets).filter(k=>{ const [cid, mid] = k.split('::'), c = classById(cid), m = monthById(mid);
     return c && m && norm(heName(c))===norm(clsName) && norm(m.label)===norm(monthLabel); });
+  if(hits.length>1 && teacher){ const t = hits.filter(k=> norm(st.sheets[k].layout.teacherHe)===norm(teacher)); if(t.length===1) return {key:t[0], page:1}; }
   return hits.length===1 ? {key:hits[0], page:1} : null;
 }
 function colDescription(c){
@@ -522,7 +558,7 @@ async function processQueue(){
       if(!pg.key){
         let code = await detectQr(pg.canvas);
         let found = code && findSheetByCode(code);
-        if(!found){ const r = await aiReadCode(pg.canvas); found = (r.code && findSheetByCode(r.code)) || findSheetByHeader(r.cls, r.month); }
+        if(!found){ const r = await aiReadCode(pg.canvas); found = (r.code && findSheetByCode(r.code)) || findSheetByHeader(r.cls, r.month, r.teacher); }
         if(!found){ pg.status = 'nomatch'; renderScanArea(); continue; }
         pg.key = found.key; pg.page = found.page;
       }
@@ -553,13 +589,13 @@ function pageTitle(pg){
   if(!pg.key) return pg.name;
   const [cid, mid] = pg.key.split('::'), c = classById(cid), m = monthById(mid), sh = st.sheets[pg.key];
   const nPages = sh ? Math.max(1, Math.ceil(sh.layout.rows.length/ROWS_PER_PAGE)) : 1;
-  return (c ? enName(c) : '?') + ' · ' + (m ? m.label : '') + (nPages>1 ? ' · p'+pg.page : '');
+  return (c ? enName(c) : '?') + (sh && sh.layout.part ? ' · '+sh.layout.teacherHe : '') + ' · ' + (m ? m.label : '') + (nPages>1 ? ' · p'+pg.page : '');
 }
 function pageTitleHtml(pg){
   if(!pg.key) return esc(pg.name);
   const [cid, mid] = pg.key.split('::'), c = classById(cid), m = monthById(mid), sh = st.sheets[pg.key];
   const nPages = sh ? Math.max(1, Math.ceil(sh.layout.rows.length/ROWS_PER_PAGE)) : 1;
-  return esc(c ? enName(c) : '?') + ' · <bdi>' + esc(m ? m.label : '') + '</bdi>' + (nPages>1 ? ' · p'+pg.page : '');
+  return esc(c ? enName(c) : '?') + (sh && sh.layout.part ? ' · <bdi>'+esc(sh.layout.teacherHe)+'</bdi>' : '') + ' · <bdi>' + esc(m ? m.label : '') + '</bdi>' + (nPages>1 ? ' · p'+pg.page : '');
 }
 function renderScanArea(){
   const box = $('scanArea'); if(!box) return;
@@ -571,7 +607,7 @@ function renderScanArea(){
   if(pg.status==='queued' || pg.status==='reading') detail = `<div class="notice">Reading ${esc(pg.name)}…</div>`;
   else if(pg.status==='error') detail = `<div class="notice bad">${esc(pg.error||'Could not read this page')}</div><div class="row"><button class="btn sec sm" data-sa="retry">Try again</button><button class="btn sec sm" data-sa="drop">Remove</button></div>`;
   else if(pg.status==='nomatch'){
-    const opts = []; Object.keys(st.sheets).forEach(k=>{ const sh = st.sheets[k], [cid, mid] = k.split('::'), c = classById(cid), m = monthById(mid); if(!c||!m) return; const n = Math.max(1, Math.ceil(sh.layout.rows.length/ROWS_PER_PAGE)); for(let p=1;p<=n;p++) opts.push({v:k+'|'+p, l: enName(c)+' · '+m.label+(n>1?' · page '+p:'')}); });
+    const opts = []; Object.keys(st.sheets).forEach(k=>{ const sh = st.sheets[k], [cid, mid] = k.split('::'), c = classById(cid), m = monthById(mid); if(!c||!m) return; const n = Math.max(1, Math.ceil(sh.layout.rows.length/ROWS_PER_PAGE)); for(let p=1;p<=n;p++) opts.push({v:k+'|'+p, l: enName(c)+(sh.layout.part?' · '+sh.layout.teacherHe:'')+' · '+m.label+(n>1?' · page '+p:'')}); });
     detail = `<div class="notice warn">The sheet code couldn't be read. Pick which sheet this is.</div>
       <div class="review"><div class="img"><img src="${pg.img}" alt=""></div><div><div class="row"><select id="pickSheet">${opts.map(o=>`<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('')}</select><button class="btn" data-sa="read" ${opts.length?'':'disabled'}>Read</button><button class="btn sec" data-sa="drop">Remove</button></div></div></div>`;
   } else {

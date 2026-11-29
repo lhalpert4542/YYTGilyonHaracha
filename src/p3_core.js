@@ -207,9 +207,11 @@ const weekPctAt = (rec, sj, w, v) => { const o = outOfAt(rec, sj, w); return o ?
 const noTestAt = (rec, sjId, w) => !!(rec && rec.noTest && rec.noTest[sjId] && rec.noTest[sjId][w]);
 function setNoTest(rec, sjId, w, on){ rec.noTest = rec.noTest || {}; const a = rec.noTest[sjId] = rec.noTest[sjId] || {}; if(on) a[w] = true; else delete a[w]; if(!Object.keys(a).length) delete rec.noTest[sjId]; }
 function setWeekOutOf(rec, sj, w, n){ rec.weekOutOf = rec.weekOutOf || {}; const a = rec.weekOutOf[sj.id] = rec.weekOutOf[sj.id] || {}; if(n>0 && n!==outOfNum(sj)) a[w] = n; else delete a[w]; if(!Object.keys(a).length) delete rec.weekOutOf[sj.id]; }
-// points program (e.g. תפלה in the older classes): each month's points add up; st.pointsMax = the high score up to each month
+// points program (תפילה in the older classes): st.pointsMax = the points available in each month; the boy's points and the
+// high score both add up month by month (e.g. 54 + 54 → out of 108)
 const isPoints = sj => !!(sj && sj.kind==='cat' && sj.points);
-const pointsHigh = m => { const n = Number(m && (st.pointsMax||{})[m.id]); return n>0 ? n : 0; };
+const pointsOfMonth = m => { const n = Number(m && (st.pointsMax||{})[m.id]); return n>0 ? n : 0; };
+const pointsHigh = m => { if(!m) return 0; const list = monthsOfYear(m.year), upto = list.indexOf(m); return list.slice(0, upto+1).reduce((t,x)=> t + pointsOfMonth(x), 0); };
 function pointsTotal(cls, sid, sj, m){
   if(!m) return null;
   const list = monthsOfYear(m.year), upto = list.indexOf(m); let sum = 0, any = false;
@@ -219,6 +221,11 @@ function pointsTotal(cls, sid, sj, m){
 // up to 3 staff names typed on the class: teacher, teacher2, teacher3
 const staffNames = cls => cls ? [cls.teacher, cls.teacher2, cls.teacher3].map(x=>String(x||'').trim()).filter(Boolean) : [];
 const joinHe = a => a.length<2 ? (a[0]||'') : a.slice(0,-1).join(', ') + ' ו' + a[a.length-1];
+// a class can split its sheets by teacher: each subject has a teacher (sj.tk = 1–3), attendance goes on cls.attTeacher's sheet
+const staffSlots = cls => cls ? [1,2,3].map(t=>({t, name: String(cls[t===1?'teacher':'teacher'+t]||'').trim()})).filter(x=>x.name) : [];
+const isSplit = cls => !!(cls && cls.split && staffSlots(cls).length>1);
+const subjTeacher = (cls, sj) => { const ok = staffSlots(cls).map(x=>x.t); return ok.includes(Number(sj.tk)) ? Number(sj.tk) : ok[0]; };
+const attTeacher = cls => { const ok = staffSlots(cls).map(x=>x.t); return ok.includes(Number(cls.attTeacher)) ? Number(cls.attTeacher) : ok[0]; };
 const teacherOf = cls => { const n = staffNames(cls); return n.length ? {nameHe: joinHe(n), count: n.length} : null; };
 const studentsOf = classId => st.students[classId] || [];
 function ensureClassShape(cls){ if(!cls.subjects || !cls.subjects.length) cls.subjects = defaultSubjects(); return cls; }

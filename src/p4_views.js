@@ -463,7 +463,7 @@ function renderScoresGrid(){
   box.querySelectorAll('.stu-link').forEach(a=> a.addEventListener('click', e=>{ e.preventDefault(); openProfile(cls.id, a.dataset.sid); }));
   if(ro) return;
   // header: "no test" for the whole class, and a week "out of" a different number
-  const refreshSheet = ()=>{ const sh = st.sheets[gradeKey(cls.id, month.id)]; if(sh && !sh.scannedAt){ sh.layout = sheetLayout(cls, month.id); sh.sig = layoutSig(sh.layout); } };
+  const refreshSheet = ()=> refreshClassSheets(cls, month.id);
   box.querySelectorAll('[data-nt]').forEach(cb=> cb.addEventListener('click', ()=>{ const d = defs[+cb.dataset.nt], on = !noTestAt(rec, d.id, d.week); setNoTest(rec, d.id, d.week, on); saveAll(on ? 'No test' : 'Test back', d.he+' · שבוע '+(d.week+1)+' · '+label); renderScoresGrid(); }));
   box.querySelectorAll('[data-ow]').forEach(inp=> inp.addEventListener('focus', ()=> inp.select()) || inp.addEventListener('keydown', e=>{ if(e.key==='Enter') inp.blur(); }) || inp.addEventListener('change', ()=>{ const d = defs[+inp.dataset.ow], sj = cls.subjects.find(x=>x.id===d.id), n = Math.floor(Number(inp.value)); setWeekOutOf(rec, sj, d.week, n>0 ? n : 0); refreshSheet(); saveAll('Week out of', d.he+' · שבוע '+(d.week+1)+' · /'+outOfAt(rec, sj, d.week)+' · '+label); renderScoresGrid(); }));
   const inputs = Array.from(box.querySelectorAll('tbody input'));

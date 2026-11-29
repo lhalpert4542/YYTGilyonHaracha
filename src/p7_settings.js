@@ -70,27 +70,39 @@ const isTefila = s => /^תפ[י]?ל+ה/.test(String(s.label||'').trim()) || s.id
 function pointsBox(cls){
   if(!cls || !(cls.subjects||[]).some(isPoints)) return '';
   const months = sortedMonths();
-  return `<div class="pts-box"><h3>Points program · high score <span class="muted small">· one for all point classes · total up to that month</span></h3>
-    <div class="pts-grid" dir="rtl">${months.map(m=>`<label><span class="he">${esc(monthShort(m.label))}</span><input type="number" min="0" data-ptm="${esc(m.id)}" value="${pointsHigh(m)||''}" placeholder="—"></label>`).join('')}</div></div>`;
+  return `<div class="pts-box"><h3>Points program · points each month <span class="muted small">· one for all point classes · they add up</span></h3>
+    <div class="pts-grid" dir="rtl">${months.map(m=>`<label><span class="he">${esc(monthShort(m.label))}</span><input type="number" min="0" data-ptm="${esc(m.id)}" value="${pointsOfMonth(m)||''}" placeholder="—"><small class="pts-tot">${pointsOfMonth(m) ? 'סה״כ '+pointsHigh(m) : ''}</small></label>`).join('')}</div></div>`;
+}
+// classes with 2–3 teachers can get a separate assessment sheet per teacher
+const teacherSelect = (cls, val, attr) => `<select ${attr} dir="rtl" class="tk-sel">${staffSlots(cls).map(x=>`<option value="${x.t}" ${x.t===val?'selected':''}>${esc(x.name)}</option>`).join('')}</select>`;
+function splitBox(cls){
+  if(staffSlots(cls).length<2) return '';
+  return `<div class="split-set"><label class="sig-tg" style="margin:0;"><input type="checkbox" id="splitCb" ${cls.split?'checked':''}> Separate assessment sheet per teacher</label>
+    ${isSplit(cls) ? `<span class="att-t">Attendance (חסר · איחור · יצא מוקדם) on ${teacherSelect(cls, attTeacher(cls), 'id="attT"')}</span>` : '<span class="muted small">Each teacher gets a sheet with only his subjects · one report</span>'}</div>`;
 }
 function renderSubjCard(){
   const card = $('subjCard'); if(!card) return;
   const cls = classById(csClassId);
   if(!cls){ card.innerHTML = '<h2>Subjects</h2><div class="empty">Add a class first</div>'; return; }
   card.innerHTML = `<div class="card-head"><h2>Subjects · ${esc(classLabel(cls))}</h2><span class="sp"></span>${iconBtn('undo','Default subjects','id="sjReset"')}<button class="btn sec sm" id="sjCopy">Copy to all classes</button></div>
+    ${splitBox(cls)}
     <div class="fail-set"><span>Weekly scores below <input type="number" id="failCls" min="0" max="110" value="${esc(cls.failBelow ?? '')}" placeholder="off"> % show <b class="he">${esc(st.reportText.failText||'לא הצליח')}</b></span></div>
     <div class="row" style="margin-bottom:12px;"><input type="text" id="sjNew" dir="rtl" placeholder="מקצוע" style="flex:1 1 140px;"><select id="sjKind"><option value="week">Weekly</option><option value="cat">Monthly (1–10)</option></select><button class="btn" id="sjAdd">${ICON.plus}Add</button></div>
-    <table class="t"><thead><tr><th>Subject</th><th style="width:1%;">Type</th><th style="width:1%;white-space:nowrap;">Out of</th><th></th></tr></thead><tbody>${cls.subjects.map(s=>`<tr data-id="${esc(s.id)}"><td style="min-width:120px;"><input type="text" dir="rtl" data-f="label" value="${esc(s.label)}"></td>
+    <table class="t"><thead><tr><th>Subject</th><th style="width:1%;">Type</th><th style="width:1%;white-space:nowrap;">Out of</th>${isSplit(cls)?'<th style="width:1%;">Teacher</th>':''}<th></th></tr></thead><tbody>${cls.subjects.map(s=>`<tr data-id="${esc(s.id)}"><td style="min-width:120px;"><input type="text" dir="rtl" data-f="label" value="${esc(s.label)}"></td>
       <td><select data-f="kind" style="width:132px;"><option value="week" ${s.kind==='week'?'selected':''}>Weekly</option><option value="cat" ${s.kind==='cat'?'selected':''}>Monthly (1–10)</option></select></td>
       <td>${s.kind==='week' ? `<input type="number" class="oo-in" data-oo min="1" max="1000" value="${outOfNum(s)||''}" placeholder="—" data-tip="Empty = a plain mark (like 98). A number = marked out of it (like 12/15).">` : isTefila(s) ? `<label class="pts-cb" data-tip="Points program: each month's points add up (like 125/150)"><input type="checkbox" data-pts ${s.points?'checked':''}>Points</label>` : ''}</td>
-      <td class="act">${iconBtn('trash','Remove','data-del','danger')}</td></tr>`).join('')}</tbody></table>${pointsBox(cls)}`;
+      ${isSplit(cls) ? `<td>${teacherSelect(cls, subjTeacher(cls, s), 'data-tk')}</td>` : ''}<td class="act">${iconBtn('trash','Remove','data-del','danger')}</td></tr>`).join('')}</tbody></table>${pointsBox(cls)}`;
   const add = ()=>{ const v = $('sjNew').value.trim(); if(!v){ $('sjNew').focus(); return; } if(cls.subjects.some(s=>s.label===v)){ toast('Already there'); return; } cls.subjects.push({id:uid(), label:v, kind:$('sjKind').value}); saveAll('Add subject', v+' · '+enName(cls)); renderSubjCard(); $('sjNew').focus(); };
   $('failCls').onchange = e=>{ const v = e.target.value.trim(); if(v==='') cls.failBelow = ''; else cls.failBelow = Math.max(0, Math.min(WEEK_MAX, Number(v)||0)); e.target.value = cls.failBelow ?? ''; saveAll('Report limit', heName(cls)+' · '+(v===''?'off':String(cls.failBelow))); };
+  const sc = $('splitCb'); if(sc) sc.onchange = ()=>{ if(sc.checked) cls.split = true; else delete cls.split; saveAll('Sheets per teacher', heName(cls)+' · '+(cls.split?'on':'off')); renderSubjCard(); };
+  const at = $('attT'); if(at) at.onchange = ()=>{ cls.attTeacher = Number(at.value); saveAll('Attendance teacher', heName(cls)+' · '+at.selectedOptions[0].text); };
   $('sjAdd').onclick = add; $('sjNew').addEventListener('keydown', e=>{ if(e.key==='Enter') add(); });
   $('sjReset').onclick = async ()=>{ if(!await askConfirm('Reset subjects for '+enName(cls)+'?', '', 'Reset', '')) return; cls.subjects = defaultSubjects(); saveAll('Reset subjects', enName(cls)); doneWithUndo('Subjects reset'); renderSubjCard(); };
   $('sjCopy').onclick = async ()=>{ if(!await askConfirm('Copy these subjects to every class?', 'Each class gets this same list.', 'Copy', '')) return; st.classes.forEach(c=>{ if(c!==cls) c.subjects = clone(cls.subjects); }); saveAll('Copy subjects to all classes', enName(cls)); doneWithUndo('Subjects copied'); };
   card.querySelectorAll('tr[data-id]').forEach(tr=>{
     const s = cls.subjects.find(x=>x.id===tr.dataset.id);
+    const tk = tr.querySelector('[data-tk]');
+    if(tk) tk.addEventListener('change', ()=>{ s.tk = Number(tk.value); saveAll('Subject teacher', s.label+' · '+tk.selectedOptions[0].text+' · '+heName(cls)); });
     const pc = tr.querySelector('[data-pts]');
     if(pc) pc.addEventListener('change', ()=>{ if(pc.checked) s.points = true; else delete s.points; saveAll('Edit subject', s.label+' · '+(s.points?'points program':'1–10')+' · '+heName(cls)); renderSubjCard(); });
     const oo = tr.querySelector('[data-oo]');
@@ -102,7 +114,7 @@ function renderSubjCard(){
     }));
     tr.querySelector('[data-del]').onclick = async ()=>{ if(cls.subjects.length<=1) return; if(!await askConfirm('Remove '+s.label+'?', '', 'Remove')) return; cls.subjects = cls.subjects.filter(x=>x.id!==s.id); saveAll('Remove subject', s.label+' · '+enName(cls)); doneWithUndo('Subject removed'); renderSubjCard(); };
   });
-  card.querySelectorAll('[data-ptm]').forEach(inp=> inp.addEventListener('change', ()=>{ const m = monthById(inp.dataset.ptm), n = Math.floor(Number(inp.value)); st.pointsMax = st.pointsMax || {}; if(n>0) st.pointsMax[m.id] = n; else delete st.pointsMax[m.id]; inp.value = st.pointsMax[m.id] || ''; saveAll('Points high score', m.label+' · '+(st.pointsMax[m.id]||'—')); }));
+  card.querySelectorAll('[data-ptm]').forEach(inp=> inp.addEventListener('change', ()=>{ const m = monthById(inp.dataset.ptm), n = Math.floor(Number(inp.value)); st.pointsMax = st.pointsMax || {}; if(n>0) st.pointsMax[m.id] = n; else delete st.pointsMax[m.id]; inp.value = st.pointsMax[m.id] || ''; saveAll('Points high score', m.label+' · '+(st.pointsMax[m.id]||'—')); renderSubjCard(); }));
 }
 
 /* ---------- AI Scanning ---------- */
