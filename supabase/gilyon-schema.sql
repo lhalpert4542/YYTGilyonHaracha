@@ -203,3 +203,9 @@ create policy gilyon_audit_own on public.gilyon_audit for all to authenticated
   with check (public.gilyon_role() is not null and lower(user_email) = public.gilyon_email());
 
 insert into public.gilyon_state (id) values ('main') on conflict (id) do nothing;
+
+-- Keep-alive for the free plan (called every 3 days by .github/workflows/keep-alive.yml)
+create or replace function public.gilyon_ping() returns integer
+language sql stable as $$ select 1 $$;
+revoke all on function public.gilyon_ping() from public;
+grant execute on function public.gilyon_ping() to anon, authenticated;

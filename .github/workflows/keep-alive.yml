@@ -1,0 +1,18 @@
+# Keeps the free Supabase database from pausing: touches it every 3 days.
+name: Keep database awake
+on:
+  schedule:
+    - cron: "17 14 */3 * *"
+  workflow_dispatch: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            "https://yyqvoycyvffderzngszm.supabase.co/rest/v1/rpc/gilyon_ping" \
+            -H "apikey: sb_publishable_hbubTXECx6E1hlcbqeUsFw_ow5hhtJI" \
+            -H "Content-Type: application/json" -d '{}')
+          echo "Supabase answered $code"
+          test "$code" = "200"
